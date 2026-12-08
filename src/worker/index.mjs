@@ -218,6 +218,7 @@ export async function createFeishuWorker(orca, overrides = {}) {
       globalDefaultOrcaBot: globalDefaultOrcaBot ?? settingsCache.defaultOrcaBot,
       useHomeChat: config.useHomeChat,
       groupResponseMode: config.groupResponseMode,
+      groupReplyInThread: config.groupReplyInThread,
       presentationMode: config.presentationMode,
       stepCardPanels: config.stepCardPanels,
       needsYouSync: config.needsYouSync,

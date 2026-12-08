@@ -43,15 +43,48 @@ export function managedTopicRoot(key) {
   return key.slice(at + marker.length) || null;
 }
 
+/** Canonical group thread conversation key (`group:<chat_id>:thread:<thread_id>`). */
+export function groupThreadKey(chatId, threadId) {
+  const cleanChatId = nonEmptyString(chatId);
+  const cleanThreadId = nonEmptyString(threadId);
+  if (!cleanChatId) throw new Error('Feishu group thread key needs a chat id');
+  if (!cleanThreadId) throw new Error('Feishu group thread key needs a thread id');
+  return `group:${cleanChatId}:thread:${cleanThreadId}`;
+}
+
+/** Provisional top-level group root key (`group:<chat_id>:root:<root_or_message_id>`). */
+export function provisionalGroupRootKey(chatId, rootOrMessageId) {
+  const cleanChatId = nonEmptyString(chatId);
+  const cleanRootId = nonEmptyString(rootOrMessageId);
+  if (!cleanChatId) throw new Error('Feishu provisional group root key needs a chat id');
+  if (!cleanRootId) throw new Error('Feishu provisional group root key needs a root message id');
+  return `group:${cleanChatId}:root:${cleanRootId}`;
+}
+
+/** Whether a key is a provisional top-level group root key awaiting `thread_id` backfill. */
+export function isProvisionalRootKey(key) {
+  return typeof key === 'string' && key.startsWith('group:') && key.includes(':root:');
+}
+
+/**
+ * Parent group scope (`group:<chat_id>`) for a group thread/root sub-key,
+ * or null if the key is already a top-level scope (`group:<chat_id>` / `p2p:...`).
+ */
+export function groupScopeFromConvKey(key) {
+  if (typeof key !== 'string' || !key.startsWith('group:')) return null;
+  const match = /^group:([^:]+):(?:thread|root|managed):/u.exec(key);
+  return match ? `group:${match[1]}` : null;
+}
+
 /**
  * Whether a key denotes a topic-isolated conversation: either a thread the
  * platform created (a topic group, a topic the reader opened, or the topic the
- * bot's own reply opened) or a managed topic the bot rooted at one message.
+ * bot's own reply opened), a provisional group root, or a managed topic.
  */
 export function isTopicKey(key) {
   return typeof key === 'string'
     && (key.startsWith('group:') || key.startsWith('p2p:'))
-    && (key.includes(':thread:') || key.includes(':managed:'));
+    && (key.includes(':thread:') || key.includes(':managed:') || key.includes(':root:'));
 }
 
 /**
@@ -71,27 +104,35 @@ export function conversationScope(event) {
   return `group:${chatId}`;
 }
 
-export function conversationKey(event, { chatMode = null } = {}) {
+export function conversationKey(event, { chatMode = null, replyInThread = false } = {}) {
   const scope = conversationScope(event);
-  // Topic groups: every message belongs to a thread, so key the session per
-  // thread to keep each topic's Harness conversation isolated. Regular group
-  // chats carry no thread_id and keep the single shared `group:<chat_id>` key.
+  // Topic groups & auto-thread regular groups: every thread has its own
+  // isolated session key (`group:<chat_id>:thread:<thread_id>`). When a
+  // top-level regular group message will auto-open a thread (`replyInThread: true`
+  // without an existing `thread_id`), isolate it under a provisional root key
+  // (`group:<chat_id>:root:<root_id|message_id>`) until `im.v1.message.reply`
+  // returns the canonical `thread_id`.
   //
   // Direct chats deliberately keep one key per peer: their thread_id must not
   // split the session, or an answer typed inside a thread would no longer reach
-  // the question the bot asked in the main window. A direct chat only leaves
-  // its main session for a topic the bot itself opened (a managed topic key).
+  // the question the bot asked in the main window.
   if (event?.message?.chat_type !== 'p2p') {
     const threadId = event?.message?.thread_id;
     if (typeof threadId === 'string' && threadId.trim()) {
       return `${scope}:thread:${threadId.trim()}`;
     }
     // Topic-group root_id fallback ONLY when chat_mode === 'topic' so normal
-    // group quote replies (which also set root_id) keep `group:<chat_id>`.
+    // group quote replies in non-thread mode keep `group:<chat_id>`.
     if (chatMode === 'topic') {
       const rootId = event?.message?.root_id;
       if (typeof rootId === 'string' && rootId.trim()) {
         return `${scope}:thread:${rootId.trim()}`;
+      }
+    }
+    if (replyInThread === true) {
+      const rootKey = nonEmptyString(event?.message?.root_id) ?? nonEmptyString(event?.message?.message_id);
+      if (rootKey) {
+        return `${scope}:root:${rootKey}`;
       }
     }
   }

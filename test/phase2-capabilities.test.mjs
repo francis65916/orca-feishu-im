@@ -1336,6 +1336,7 @@ describe('Phase 2 — Core Capability Loop', () => {
         allowedSenderOpenIds: new Set(['ou_owner_1']),
         botOpenId: 'ou_bot_1',
         defaultOrcaBot: '小狐妹',
+        groupReplyInThread: 'topic_only',
         presentationMode: 'post',
         watcherIntervalMs: 0,
       });
@@ -1726,6 +1727,7 @@ describe('Phase 2 — Core Capability Loop', () => {
         allowedSenderOpenIds: new Set(['ou_owner_1']),
         botOpenId: 'ou_bot_1',
         defaultOrcaBot: '小狐妹',
+        groupReplyInThread: 'topic_only',
         presentationMode: 'post',
         watcherIntervalMs: 0,
       });

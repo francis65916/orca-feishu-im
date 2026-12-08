@@ -532,6 +532,7 @@ describe('Feishu Cards, Streaming Rotation & Bridge', () => {
       botOpenId: 'ou_bot_self',
       defaultOrcaBot: '小狐妹',
       groupResponseMode: 'all',
+      groupReplyInThread: 'topic_only',
       presentationMode: 'post',
       onPresentationModeChange: async (m) => { persistedModes.push(m); },
     });

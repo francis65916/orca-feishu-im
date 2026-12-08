@@ -159,6 +159,9 @@ function pruneWatchRecord(record, { now = Date.now() } = {}) {
           chatType: record.target.chatType ?? null,
           threadId: record.target.threadId ?? null,
           senderOpenId: record.target.senderOpenId ?? null,
+          ...(typeof record.target.replyToMessageId === 'string' && record.target.replyToMessageId.trim()
+            ? { replyToMessageId: record.target.replyToMessageId.trim() }
+            : {}),
         }
       : { chatId: null, chatType: null, threadId: null, senderOpenId: null },
     enabled: Boolean(record.enabled),

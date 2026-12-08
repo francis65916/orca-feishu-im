@@ -17,6 +17,7 @@ import {
   formatConnectingThinkingText,
   isCardRateLimitError,
   isCardTableLimitError,
+  isReplyInThreadUnsupportedError,
   splitMarkdownByJsonBytes,
   splitMarkdownByTableLimit,
   STEP_STREAM_CARD_MAX_TABLES,
@@ -722,21 +723,23 @@ export class VerifiedFeishuChannel {
     const content = JSON.stringify(messageType === 'image'
       ? { image_key: resourceKey }
       : { file_key: resourceKey });
-    const request = replyTo
-      ? {
-          path: { message_id: replyTo },
-          data: {
-            msg_type: messageType,
-            content,
-            uuid,
-            ...(replyInThread === true ? { reply_in_thread: true } : {}),
-          },
-        }
-      : {
-          params: { receive_id_type: normalizedReceiveIdType },
-          data: { receive_id: chatId, msg_type: messageType, content, uuid },
-        };
-    const send = () => {
+    let effectiveReplyInThread = replyInThread === true;
+    let retriedWithoutThread = false;
+    const send = (inThread) => {
+      const request = replyTo
+        ? {
+            path: { message_id: replyTo },
+            data: {
+              msg_type: messageType,
+              content,
+              uuid,
+              ...(inThread ? { reply_in_thread: true } : {}),
+            },
+          }
+        : {
+            params: { receive_id_type: normalizedReceiveIdType },
+            data: { receive_id: chatId, msg_type: messageType, content, uuid },
+          };
       const pending = replyTo
         ? this.#client.im.v1.message.reply(request)
         : this.#client.im.v1.message.create(request);
@@ -748,9 +751,42 @@ export class VerifiedFeishuChannel {
     try {
       response = await waitForFileOperation(async (operationSignal) => {
         operationSignal.throwIfAborted();
+        const attemptSend = async () => {
+          while (true) {
+            try {
+              const res = await send(effectiveReplyInThread);
+              if (
+                replyTo
+                && effectiveReplyInThread
+                && !retriedWithoutThread
+                && Number.isFinite(Number(res?.code))
+                && Number(res.code) !== 0
+                && isReplyInThreadUnsupportedError(res)
+              ) {
+                retriedWithoutThread = true;
+                effectiveReplyInThread = false;
+                continue;
+              }
+              return res;
+            } catch (error) {
+              if (
+                replyTo
+                && effectiveReplyInThread
+                && !retriedWithoutThread
+                && isReplyInThreadUnsupportedError(error)
+              ) {
+                retriedWithoutThread = true;
+                effectiveReplyInThread = false;
+                continue;
+              }
+              throw error;
+            }
+          }
+        };
+
         let result;
         try {
-          result = await send();
+          result = await attemptSend();
         } catch (error) {
           if (providerErrorCode(error) !== 230049) throw error;
           result = { code: 230049 };
@@ -760,7 +796,7 @@ export class VerifiedFeishuChannel {
         // Feishu documents 230049 as an uncertain asynchronous send result.
         // Reuse the same resource key and UUID once so the provider can deduplicate.
         if (Number(result?.code) === 230049) {
-          result = await send();
+          result = await attemptSend();
           operationSignal.throwIfAborted();
         }
         return result;
@@ -780,12 +816,19 @@ export class VerifiedFeishuChannel {
     if (typeof messageId !== 'string' || !messageId) {
       throw fileDeliveryError('message send', undefined, undefined, { uncertain: true });
     }
-    if (replyTo && replyInThread && typeof onReplyThreadId === 'function') {
-      // The reply itself opens the topic, and the response reports its
-      // thread_id only sometimes (a direct-chat topic comes back without one).
-      // Hand over what we have and let the bridge read it back when missing.
-      const threadId = response?.data?.thread_id;
-      await onReplyThreadId(typeof threadId === 'string' && threadId ? threadId : null);
+    if (replyTo && typeof onReplyThreadId === 'function') {
+      if (retriedWithoutThread) {
+        await onReplyThreadId(null, { messageId, fallbackNonThread: true });
+      } else if (effectiveReplyInThread) {
+        // The reply itself opens the topic, and the response reports its
+        // thread_id only sometimes (a direct-chat topic comes back without one).
+        // Hand over what we have and let the bridge read it back when missing.
+        const threadId = response?.data?.thread_id;
+        await onReplyThreadId(typeof threadId === 'string' && threadId ? threadId : null, {
+          messageId,
+          fallbackNonThread: false,
+        });
+      }
     }
     const receipt = createDeliveryReceipt({
       deliveryId: file.deliveryKey,
@@ -940,43 +983,79 @@ export class VerifiedFeishuChannel {
 
   async #sendCard(chatId, cardId, options = {}) {
     const replyTo = options.replyTo;
-    const replyInThread = options.replyInThread === true;
+    let effectiveReplyInThread = typeof options.getReplyInThread === 'function'
+      ? options.getReplyInThread() === true
+      : options.replyInThread === true;
+    let retriedWithoutThread = false;
     const content = JSON.stringify({ type: 'card', data: { card_id: cardId } });
-    let request;
-    let response;
-    try {
-      response = await this.#cardOperation(() => {
-        request = Promise.resolve(replyTo
-          ? this.#client.im.v1.message.reply({
-            path: { message_id: replyTo },
-            data: {
-              msg_type: 'interactive',
-              content,
-              ...(replyInThread ? { reply_in_thread: true } : {}),
-            },
-          })
-          : this.#client.im.v1.message.create({
-            params: { receive_id_type: 'chat_id' },
-            data: { receive_id: chatId, msg_type: 'interactive', content },
-          }));
-        return request;
-      }, 'card message send', options.signal);
-    } catch (error) {
-      if (request && (error?.code === 'provider-timeout' || options.signal?.aborted)) {
-        void request.then((late) => {
-          if (late?.code === 0 && late.data?.message_id) {
-            return this.#recall(late.data.message_id, 'late streaming placeholder');
-          }
-        }, () => undefined);
+
+    const sendOnce = async (inThread) => {
+      let request;
+      try {
+        return await this.#cardOperation(() => {
+          request = Promise.resolve(replyTo
+            ? this.#client.im.v1.message.reply({
+              path: { message_id: replyTo },
+              data: {
+                msg_type: 'interactive',
+                content,
+                ...(inThread ? { reply_in_thread: true } : {}),
+              },
+            })
+            : this.#client.im.v1.message.create({
+              params: { receive_id_type: 'chat_id' },
+              data: { receive_id: chatId, msg_type: 'interactive', content },
+            }));
+          return request;
+        }, 'card message send', options.signal);
+      } catch (error) {
+        if (request && (error?.code === 'provider-timeout' || options.signal?.aborted)) {
+          void request.then((late) => {
+            if (late?.code === 0 && late.data?.message_id) {
+              return this.#recall(late.data.message_id, 'late streaming placeholder');
+            }
+          }, () => undefined);
+        }
+        throw error;
       }
-      throw error;
+    };
+
+    let response;
+    while (true) {
+      try {
+        response = await sendOnce(effectiveReplyInThread);
+        if (response?.code && response.code !== 0) {
+          if (replyTo && effectiveReplyInThread && !retriedWithoutThread && isReplyInThreadUnsupportedError(response)) {
+            retriedWithoutThread = true;
+            effectiveReplyInThread = false;
+            continue;
+          }
+          assertApiSuccess('Feishu message send', response);
+        }
+        break;
+      } catch (error) {
+        if (replyTo && effectiveReplyInThread && !retriedWithoutThread && isReplyInThreadUnsupportedError(error)) {
+          retriedWithoutThread = true;
+          effectiveReplyInThread = false;
+          continue;
+        }
+        throw error;
+      }
     }
+
     assertApiSuccess('Feishu message send', response);
     const messageId = response?.data?.message_id;
     if (!messageId) throw new Error('Feishu message send returned no message_id');
-    if (replyTo && replyInThread && typeof options.onReplyThreadId === 'function') {
-      const threadId = response?.data?.thread_id;
-      await options.onReplyThreadId(typeof threadId === 'string' && threadId ? threadId : null);
+    if (replyTo && typeof options.onReplyThreadId === 'function') {
+      if (retriedWithoutThread) {
+        await options.onReplyThreadId(null, { messageId, fallbackNonThread: true });
+      } else if (effectiveReplyInThread) {
+        const threadId = response?.data?.thread_id;
+        await options.onReplyThreadId(typeof threadId === 'string' && threadId ? threadId : null, {
+          messageId,
+          fallbackNonThread: false,
+        });
+      }
     }
     return messageId;
   }

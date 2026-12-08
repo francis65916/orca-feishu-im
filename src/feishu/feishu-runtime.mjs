@@ -31,7 +31,11 @@ import {
   splitMarkdownByTableLimit,
 } from './feishu-cards.mjs';
 import { VerifiedFeishuChannel } from './feishu-channel.mjs';
-import { normalizeFeishuGroupResponseMode } from './group-response-mode.mjs';
+import {
+  FEISHU_GROUP_REPLY_IN_THREAD,
+  normalizeFeishuGroupReplyInThread,
+  normalizeFeishuGroupResponseMode,
+} from './group-response-mode.mjs';
 import { formatFeishuCardMarkdown, isEmailAuditError, maskEmailsForFeishu, splitText } from './message-utils.mjs';
 import { feishuSlashManifest, normalizeSlashPanelConfig } from './slash-command-panel.mjs';
 import { syncSlashCommands } from './slash-command-registry.mjs';
@@ -144,6 +148,7 @@ export class FeishuRuntime {
   #globalDefaultOrcaBot;
   #useHomeChat;
   #groupResponseMode;
+  #groupReplyInThread;
   #presentationMode;
   #stepCardPanels;
   #needsYouSync;
@@ -189,6 +194,7 @@ export class FeishuRuntime {
     globalDefaultOrcaBot = '',
     useHomeChat = true,
     groupResponseMode = 'mention',
+    groupReplyInThread = FEISHU_GROUP_REPLY_IN_THREAD.ALWAYS,
     presentationMode = 'streaming_card',
     stepCardPanels,
     needsYouSync = true,
@@ -233,6 +239,7 @@ export class FeishuRuntime {
     this.#globalDefaultOrcaBot = nonEmpty(globalDefaultOrcaBot) ?? '';
     this.#useHomeChat = useHomeChat !== false;
     this.#groupResponseMode = normalizeFeishuGroupResponseMode(groupResponseMode);
+    this.#groupReplyInThread = normalizeFeishuGroupReplyInThread(groupReplyInThread);
     this.#presentationMode = normalizeFeishuStepPushMode(presentationMode);
     this.#stepCardPanels = normalizeFeishuStepCardPanels(stepCardPanels);
     this.#needsYouSync = needsYouSync !== false;
@@ -293,6 +300,10 @@ export class FeishuRuntime {
     if (patch.groupResponseMode !== undefined) {
       this.#groupResponseMode = normalizeFeishuGroupResponseMode(patch.groupResponseMode);
       this.#bridge?.setGroupResponseMode(this.#groupResponseMode);
+    }
+    if (patch.groupReplyInThread !== undefined) {
+      this.#groupReplyInThread = normalizeFeishuGroupReplyInThread(patch.groupReplyInThread);
+      this.#bridge?.setGroupReplyInThread?.(this.#groupReplyInThread);
     }
     if (patch.presentationMode !== undefined) {
       this.#presentationMode = normalizeFeishuStepPushMode(patch.presentationMode);
@@ -411,6 +422,7 @@ export class FeishuRuntime {
         globalDefaultOrcaBot: this.#globalDefaultOrcaBot,
         useHomeChat: this.#useHomeChat,
         groupResponseMode: this.#groupResponseMode,
+        groupReplyInThread: this.#groupReplyInThread,
         presentationMode: this.#presentationMode,
         stepCardPanels: this.#stepCardPanels,
         needsYouSync: this.#needsYouSync,

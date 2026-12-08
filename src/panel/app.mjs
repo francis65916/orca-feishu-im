@@ -305,6 +305,10 @@ async function renderSettings(state) {
     populateOrcaBotSelect($('cfg-orca-bot'), orcaBots, bot.defaultOrcaBot);
     $('cfg-allowlist').value = (bot.ownerOpenIds ?? ['*']).join(', ');
     $('cfg-group-mode').value = bot.groupResponseMode || 'mention';
+    const groupThreadEl = $('cfg-group-reply-in-thread');
+    if (groupThreadEl) {
+      groupThreadEl.value = bot.groupReplyInThread === 'topic_only' ? 'topic_only' : 'always';
+    }
     $('cfg-presentation').value = bot.presentationMode || 'streaming_card';
     $('cfg-home-chat').checked = bot.useHomeChat !== false;
     $('cfg-needs-you').checked = bot.needsYouSync !== false;
@@ -609,6 +613,7 @@ function bindEvents() {
     'cfg-orca-bot',
     'cfg-allowlist',
     'cfg-group-mode',
+    'cfg-group-reply-in-thread',
     'cfg-presentation',
     'cfg-home-chat',
     'cfg-needs-you',
@@ -630,6 +635,7 @@ function bindEvents() {
           defaultOrcaBot: $('cfg-orca-bot').value,
           ownerOpenIds: $('cfg-allowlist').value,
           groupResponseMode: $('cfg-group-mode').value,
+          groupReplyInThread: $('cfg-group-reply-in-thread')?.value || 'always',
           presentationMode: $('cfg-presentation').value,
           useHomeChat: $('cfg-home-chat').checked,
           needsYouSync: $('cfg-needs-you').checked,

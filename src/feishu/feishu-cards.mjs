@@ -281,6 +281,7 @@ export function orcaStatusCard(info = {}) {
     { tag: 'div', text: markdown(`🎨 展示模式：${formatPresentationModeLabel(info.presentationMode)}`) },
     { tag: 'div', text: markdown(`🔔 Needs you 卡片同步：${info.needsYouSync ? '已开启' : '已关闭'}`) },
     { tag: 'div', text: markdown(`👥 群聊触发策略：${info.groupResponseMode === 'all' ? '全部群消息' : '仅 @机器人'}`) },
+    { tag: 'div', text: markdown(`🧵 群聊 Thread 回复：${info.groupReplyInThread === 'topic_only' ? '仅话题群使用 Thread' : '全部群聊自动开 Thread'}`) },
     { tag: 'hr' },
     backButton(),
   ];
@@ -306,7 +307,7 @@ export function orcaHelpText() {
     '/repair — 补全飞书权限与卡片回调（仅私聊）',
     '/help — 显示本帮助',
     '',
-    '💡 群聊中默认需 @机器人 触发；引用消息、富文本、图片、文件、语音、视频、表情包及合并转发均会自动解析供 Orca Bot 读取。',
+    '💡 群聊中默认需 @机器人 触发并自动开启独立 Thread 话题回复（可在侧边栏切换为「仅话题群使用 Thread」）；引用消息、富文本、图片、文件、语音、视频、表情包及合并转发均会自动解析供 Orca Bot 读取。',
     '🔔 当 Orca Bot 将事项设为 Needs you 提问时，飞书会自动弹出选项按钮卡片，点击即可回传答案。',
   ].join('\n');
 }
@@ -557,6 +558,21 @@ export function isCardRateLimitError(errorOrResponse) {
     return true;
   }
   return false;
+}
+
+const REPLY_IN_THREAD_UNSUPPORTED_CODES = new Set([230072, 230073, 230074]);
+
+export function isReplyInThreadUnsupportedError(errorOrResponse) {
+  if (!errorOrResponse) return false;
+  const { codes, combinedMessage } = collectErrorSignals(errorOrResponse);
+  // NEVER retry without reply_in_thread on withdrawn/recalled/deleted messages (230011)
+  if (codes.has(230011) || /\b230011\b|withdrawn|recalled|message.*deleted/i.test(combinedMessage)) {
+    return false;
+  }
+  for (const code of REPLY_IN_THREAD_UNSUPPORTED_CODES) {
+    if (codes.has(code)) return true;
+  }
+  return /(?:reply[_\s-]*in[_\s-]*thread\b[^.]*(?:not\s*support|unsupport|invalid|disabled|not\s*allow|cannot)|(?:not\s*support|unsupport|cannot)[^.]*reply[_\s-]*in[_\s-]*thread|does\s*not\s*support\s*(?:reply(?:ing)?\s*in\s*)?thread|thread\s*reply\s*(?:is\s*)?(?:not\s*supported|unsupported|disabled)|不支持.*(?:话题|线程)回复|(?:话题|线程)回复.*不支持)/i.test(combinedMessage);
 }
 
 // ── UTF-8 JSON Byte Budget & Code-Fence-Safe Chunking ───────────────────

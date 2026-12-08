@@ -7,9 +7,12 @@ import { describe, test } from 'node:test';
  * and HTML template without requiring a browser runtime.
  */
 describe('Panel UI safeguards (P1-9 & P2-5)', () => {
-  test('panel/index.html contains update-qr-error alert container for repair/upgrade errors', async () => {
+  test('panel/index.html contains update-qr-error alert container and cfg-group-reply-in-thread toggle', async () => {
     const html = await readFile(new URL('../panel/index.html', import.meta.url), 'utf8');
     assert.match(html, /id="update-qr-error"/);
+    assert.match(html, /id="cfg-group-reply-in-thread"/);
+    assert.match(html, /<option value="always">/);
+    assert.match(html, /<option value="topic_only">/);
   });
 
   test('src/panel/app.mjs guards dirty settings, focused dropdown, error toasts, qr polling regId, repair QR errors, and fallback option', async () => {
@@ -39,6 +42,10 @@ describe('Panel UI safeguards (P1-9 & P2-5)', () => {
 
     // P2-5: Overview dropdown includes fallback option for bot.defaultOrcaBot when not in orcaBots
     assert.match(src, /hasConfiguredInList/);
+
+    // Item 12: groupReplyInThread wired in renderSettings, dirty guard, and bot.update save patch
+    assert.match(src, /cfg-group-reply-in-thread/);
+    assert.match(src, /groupReplyInThread:/);
   });
 
   test('bundled panel/app.js runtime protects dirty settings, preserves error toasts, renders fallback option, and shows repair QR error', async () => {
@@ -93,6 +100,7 @@ describe('Panel UI safeguards (P1-9 & P2-5)', () => {
     };
 
     const panelHandlers = new Map();
+    const updateCalls = [];
     let stateResponse = {
       secretsProtection: 'os-keyring',
       summary: { total: 1, connected: 1, error: 0 },
@@ -109,6 +117,7 @@ describe('Panel UI safeguards (P1-9 & P2-5)', () => {
         effectiveOrcaBot: '小狐妹',
         ownerOpenIds: ['ou_old'],
         groupResponseMode: 'mention',
+        groupReplyInThread: 'always',
         presentationMode: 'streaming_card',
         useHomeChat: true,
         needsYouSync: true,
@@ -140,10 +149,18 @@ describe('Panel UI safeguards (P1-9 & P2-5)', () => {
         on: () => {},
         plugin: {
           on: (event, fn) => { panelHandlers.set(event, fn); },
-          request: async (name) => {
+          request: async (name, input) => {
             if (name === 'orca.bots.list') return { bots: [] };
             if (name === 'state.get') return structuredClone(stateResponse);
             if (name === 'sessions.list') return { sessions: [] };
+            if (name === 'bot.update') {
+              updateCalls.push(input);
+              stateResponse = structuredClone(stateResponse);
+              if (input?.patch?.groupReplyInThread) {
+                stateResponse.bots[0].groupReplyInThread = input.patch.groupReplyInThread;
+              }
+              return structuredClone(stateResponse);
+            }
             if (name === 'bot.stop') throw new Error('stop RPC failed');
             return {};
           },
@@ -162,12 +179,24 @@ describe('Panel UI safeguards (P1-9 & P2-5)', () => {
       assert.equal(getEl('update-qr-stage').classList.contains('hidden'), false);
       assert.match(getEl('update-qr-error').textContent, /扫码授权已拒绝/);
 
-      // P1-9: Unsaved edit in Settings is NOT overwritten by state.changed
+      // P1-9: Unsaved edit in Settings (including groupReplyInThread!) is NOT overwritten by state.changed
+      assert.equal(getEl('cfg-group-reply-in-thread').value, 'always');
       getEl('cfg-allowlist').value = 'ou_edited_unsaved';
       await getEl('cfg-allowlist').dispatch('input');
+      getEl('cfg-group-reply-in-thread').value = 'topic_only';
+      await getEl('cfg-group-reply-in-thread').dispatch('change');
       await panelHandlers.get('state.changed')(structuredClone(stateResponse));
       await new Promise((r) => setTimeout(r, 15));
       assert.equal(getEl('cfg-allowlist').value, 'ou_edited_unsaved');
+      assert.equal(getEl('cfg-group-reply-in-thread').value, 'topic_only');
+
+      // Item 12: Saving settings sends groupReplyInThread in bot.update RPC and updates cleanly
+      await getEl('btn-cfg-save').dispatch('click');
+      await new Promise((r) => setTimeout(r, 15));
+      assert.equal(updateCalls.length, 1);
+      assert.equal(updateCalls[0].botId, 'bot_1');
+      assert.equal(updateCalls[0].patch.groupReplyInThread, 'topic_only');
+      assert.equal(getEl('cfg-group-reply-in-thread').value, 'topic_only');
 
       // P1-9: bot.stop RPC failure shows error toast (NOT overwritten by "已停止机器人")
       const stopBtn = new FakeElement('stop-btn');

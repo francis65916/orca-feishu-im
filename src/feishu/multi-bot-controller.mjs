@@ -16,7 +16,10 @@ import {
 } from '../shared/connection-error.mjs';
 import { verifyFeishuApp } from './feishu-app.mjs';
 import { GroupMessagePermissionManager } from './group-message-permission-manager.mjs';
-import { normalizeFeishuGroupResponseMode } from './group-response-mode.mjs';
+import {
+  normalizeFeishuGroupReplyInThread,
+  normalizeFeishuGroupResponseMode,
+} from './group-response-mode.mjs';
 import { RegistrationManager } from './registration-manager.mjs';
 import { CallbackRepairManager } from './repair-manager.mjs';
 import { SLASH_COMMAND_TENANT_SCOPES } from './slash-command-registry.mjs';
@@ -565,6 +568,7 @@ export class MultiBotOrcaFeishuController {
         useHomeChat: config.useHomeChat !== false,
         ownerOpenIds: config.ownerOpenIds ?? ['*'],
         groupResponseMode: normalizeFeishuGroupResponseMode(config.groupResponseMode),
+        groupReplyInThread: normalizeFeishuGroupReplyInThread(config.groupReplyInThread),
         presentationMode: normalizeFeishuStepPushMode(config.presentationMode),
         stepCardPanels: normalizeFeishuStepCardPanels(config.stepCardPanels),
         needsYouSync: config.needsYouSync !== false,
@@ -781,6 +785,7 @@ export class MultiBotOrcaFeishuController {
       defaultOrcaBot: defaultOrcaBot || existingBot?.defaultOrcaBot || defaults.defaultOrcaBot || '',
       useHomeChat: useHomeChat !== false,
       groupResponseMode: existingBot?.groupResponseMode ?? normalizeFeishuGroupResponseMode(defaults.groupResponseMode),
+      groupReplyInThread: normalizeFeishuGroupReplyInThread(existingBot?.groupReplyInThread ?? defaults.groupReplyInThread),
       presentationMode: existingBot?.presentationMode ?? normalizeFeishuStepPushMode(defaults.presentationMode || DEFAULT_FEISHU_STEP_PUSH_MODE),
       stepCardPanels: existingBot?.stepCardPanels ?? DEFAULT_FEISHU_STEP_CARD_PANELS,
       needsYouSync: existingBot?.needsYouSync ?? (defaults.needsYouSync !== false),
@@ -811,6 +816,7 @@ export class MultiBotOrcaFeishuController {
     defaultOrcaBot = '',
     useHomeChat = true,
     groupResponseMode,
+    groupReplyInThread,
     presentationMode,
     needsYouSync,
     autoPushAsyncReplies = true,
@@ -847,6 +853,7 @@ export class MultiBotOrcaFeishuController {
     const defaults = this.#defaultSettingsProvider() ?? {};
     const customOverrides = new Set(Array.isArray(existingBot?.customOverrides) ? existingBot.customOverrides : []);
     if (groupResponseMode !== undefined) customOverrides.add('groupResponseMode');
+    if (groupReplyInThread !== undefined) customOverrides.add('groupReplyInThread');
     if (presentationMode !== undefined) customOverrides.add('presentationMode');
     if (needsYouSync !== undefined) customOverrides.add('needsYouSync');
 
@@ -862,6 +869,7 @@ export class MultiBotOrcaFeishuController {
       defaultOrcaBot: String(defaultOrcaBot || defaults.defaultOrcaBot || '').trim(),
       useHomeChat: useHomeChat !== false,
       groupResponseMode: normalizeFeishuGroupResponseMode(groupResponseMode ?? existingBot?.groupResponseMode ?? defaults.groupResponseMode),
+      groupReplyInThread: normalizeFeishuGroupReplyInThread(groupReplyInThread ?? existingBot?.groupReplyInThread ?? defaults.groupReplyInThread),
       presentationMode: normalizeFeishuStepPushMode(presentationMode ?? existingBot?.presentationMode ?? defaults.presentationMode),
       stepCardPanels: existingBot?.stepCardPanels ?? DEFAULT_FEISHU_STEP_CARD_PANELS,
       needsYouSync: needsYouSync !== undefined ? Boolean(needsYouSync) : (existingBot?.needsYouSync ?? defaults.needsYouSync !== false),
@@ -1105,6 +1113,7 @@ export class MultiBotOrcaFeishuController {
 
     const customOverrides = new Set(Array.isArray(config.customOverrides) ? config.customOverrides : []);
     if (patch.groupResponseMode !== undefined) customOverrides.add('groupResponseMode');
+    if (patch.groupReplyInThread !== undefined) customOverrides.add('groupReplyInThread');
     if (patch.presentationMode !== undefined) customOverrides.add('presentationMode');
     if (typeof patch.needsYouSync === 'boolean') customOverrides.add('needsYouSync');
 
@@ -1116,6 +1125,9 @@ export class MultiBotOrcaFeishuController {
       ...(patch.ownerOpenIds !== undefined ? { ownerOpenIds: normalizeOwnerOpenIds(patch.ownerOpenIds) } : {}),
       ...(patch.groupResponseMode !== undefined
         ? { groupResponseMode: normalizeFeishuGroupResponseMode(patch.groupResponseMode) }
+        : {}),
+      ...(patch.groupReplyInThread !== undefined
+        ? { groupReplyInThread: normalizeFeishuGroupReplyInThread(patch.groupReplyInThread) }
         : {}),
       ...(patch.presentationMode !== undefined
         ? { presentationMode: normalizeFeishuStepPushMode(patch.presentationMode) }
@@ -1188,6 +1200,13 @@ export class MultiBotOrcaFeishuController {
           persistedPatch.groupResponseMode = groupMode;
         }
         runtimePatch.groupResponseMode = groupMode;
+      }
+      if (settings.groupReplyInThread !== undefined && !overrides.has('groupReplyInThread')) {
+        const threadMode = normalizeFeishuGroupReplyInThread(settings.groupReplyInThread);
+        if (config.groupReplyInThread !== threadMode) {
+          persistedPatch.groupReplyInThread = threadMode;
+        }
+        runtimePatch.groupReplyInThread = threadMode;
       }
       if (typeof settings.needsYouSync === 'boolean' && !overrides.has('needsYouSync')) {
         if (config.needsYouSync !== settings.needsYouSync) {

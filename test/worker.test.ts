@@ -149,18 +149,24 @@ test('panel -> worker bot.update RPC persists 小狐妹 and clears stale 胖巴 
   assert.equal(beforeSessions.sessions.length, 1);
   assert.equal(beforeSessions.sessions[0].botName, '胖巴');
 
-  // Panel switches bound Orca Bot to 小狐妹 via bot.update RPC
+  // Panel switches bound Orca Bot to 小狐妹 and toggles groupReplyInThread via bot.update RPC
+  const beforeState = await worker.request('state.get') as {
+    bots: Array<{ id: string; groupReplyInThread: string }>;
+  };
+  assert.equal(beforeState.bots[0].groupReplyInThread, 'always');
+
   const updated = await worker.request('bot.update', {
     botId,
-    patch: { defaultOrcaBot: '小狐妹' },
+    patch: { defaultOrcaBot: '小狐妹', groupReplyInThread: 'topic_only' },
   }) as {
     resetSessionsCount: number;
-    bots: Array<{ id: string; defaultOrcaBot: string; effectiveOrcaBot: string }>;
+    bots: Array<{ id: string; defaultOrcaBot: string; effectiveOrcaBot: string; groupReplyInThread: string }>;
   };
 
   assert.equal(updated.resetSessionsCount, 1);
   assert.equal(updated.bots[0].defaultOrcaBot, '小狐妹');
   assert.equal(updated.bots[0].effectiveOrcaBot, '小狐妹');
+  assert.equal(updated.bots[0].groupReplyInThread, 'topic_only');
 
   const afterSessions = await worker.request('sessions.list') as { sessions: unknown[] };
   assert.deepEqual(afterSessions.sessions, []);
