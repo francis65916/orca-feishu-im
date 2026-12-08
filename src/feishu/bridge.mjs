@@ -1368,11 +1368,18 @@ export class OrcaFeishuBridge {
       return;
     }
 
+    // Only migrate from provisional `:root:` or non-thread `group:<chatId>` keys;
+    // never overwrite an already-canonical `group:<chatId>:thread:<tid>` key.
+    const currentKey = convContext.convKey;
+    if (!isProvisionalRootKey(currentKey) && currentKey !== `group:${chatId}`) {
+      return;
+    }
+
     let resolvedThreadId = nonEmpty(rawThreadId);
     if (
       !resolvedThreadId
       && !convContext.threadId
-      && isProvisionalRootKey(convContext.convKey)
+      && isProvisionalRootKey(currentKey)
       && !session.lookedUpMissingThread
     ) {
       session.lookedUpMissingThread = true;
@@ -1385,7 +1392,7 @@ export class OrcaFeishuBridge {
     if (!resolvedThreadId) return;
 
     const nextConvKey = groupThreadKey(chatId, resolvedThreadId);
-    if (convContext.convKey === nextConvKey && convContext.threadId === resolvedThreadId) {
+    if (currentKey === nextConvKey && convContext.threadId === resolvedThreadId) {
       return;
     }
 
@@ -1414,6 +1421,24 @@ export class OrcaFeishuBridge {
       convContext.threadId = threadId ?? null;
 
       if (oldConvKey && oldConvKey !== nextConvKey) {
+        // 0. Synchronously migrate live queue chain, active turn, and pending menus
+        // BEFORE any await so concurrent follow-ups arriving in the newly opened thread
+        // strictly serialize behind Turn 1 and never clobber `#activeTurns`.
+        this.#migrateQueue(oldConvKey, nextConvKey);
+
+        const activeTurn = this.#activeTurns.get(oldConvKey);
+        if (activeTurn) {
+          this.#activeTurns.delete(oldConvKey);
+          activeTurn.convKey = nextConvKey;
+          this.#activeTurns.set(nextConvKey, activeTurn);
+        }
+
+        const pendingMenu = this.#pendingMenus.get(oldConvKey);
+        if (pendingMenu) {
+          this.#pendingMenus.delete(oldConvKey);
+          this.#pendingMenus.set(nextConvKey, pendingMenu);
+        }
+
         // 1. Migrate persisted session binding (CAS-safe; never clobber an existing target binding)
         const oldBinding = await this.#state.getBinding(oldConvKey).catch(() => null);
         const existingTarget = await this.#state.getBinding(nextConvKey).catch(() => null);
@@ -1449,22 +1474,7 @@ export class OrcaFeishuBridge {
           });
         }
 
-        // 2. Migrate active turn tracking so /stop and /steer inside the new thread hit it
-        const activeTurn = this.#activeTurns.get(oldConvKey);
-        if (activeTurn) {
-          this.#activeTurns.delete(oldConvKey);
-          activeTurn.convKey = nextConvKey;
-          this.#activeTurns.set(nextConvKey, activeTurn);
-        }
-
-        // 3. Migrate pending numeric menus (/menu, /bots, /chats, /mode)
-        const pendingMenu = this.#pendingMenus.get(oldConvKey);
-        if (pendingMenu) {
-          this.#pendingMenus.delete(oldConvKey);
-          this.#pendingMenus.set(nextConvKey, pendingMenu);
-        }
-
-        // 4. Migrate pending custom answer (in-memory & persisted)
+        // 2. Migrate pending custom answer (in-memory & persisted)
         const pendingCustom = this.#pendingCustomAnswer.get(oldConvKey);
         if (pendingCustom) {
           const nowMs = this.#now();
@@ -1972,15 +1982,42 @@ export class OrcaFeishuBridge {
   }
 
   #enqueue(convKey, fn) {
-    const prev = this.#queues.get(convKey) ?? Promise.resolve();
+    const prevEntry = this.#queues.get(convKey);
+    const prev = prevEntry ? prevEntry.promise : Promise.resolve();
     const run = prev
       .catch(() => undefined)
       .then(() => this.#trackInFlight(fn));
-    this.#queues.set(convKey, run);
+    const entry = { promise: run, key: convKey };
+    this.#queues.set(convKey, entry);
     void run.catch(() => undefined).finally(() => {
-      if (this.#queues.get(convKey) === run) this.#queues.delete(convKey);
+      if (this.#queues.get(entry.key) === entry) {
+        this.#queues.delete(entry.key);
+      }
     });
     return run;
+  }
+
+  #migrateQueue(oldConvKey, nextConvKey) {
+    if (!oldConvKey || !nextConvKey || oldConvKey === nextConvKey) return;
+    const oldEntry = this.#queues.get(oldConvKey);
+    if (!oldEntry) return;
+    this.#queues.delete(oldConvKey);
+
+    const existingNext = this.#queues.get(nextConvKey);
+    if (!existingNext) {
+      oldEntry.key = nextConvKey;
+      this.#queues.set(nextConvKey, oldEntry);
+      return;
+    }
+
+    const combinedPromise = Promise.allSettled([existingNext.promise, oldEntry.promise]).then(() => undefined);
+    const combinedEntry = { promise: combinedPromise, key: nextConvKey };
+    this.#queues.set(nextConvKey, combinedEntry);
+    void combinedPromise.finally(() => {
+      if (this.#queues.get(combinedEntry.key) === combinedEntry) {
+        this.#queues.delete(combinedEntry.key);
+      }
+    });
   }
 
   async #maybeSendQueuedNotice({ convKey, chatId, replyTo, replyInThread }) {
@@ -2137,6 +2174,9 @@ export class OrcaFeishuBridge {
         replyTo,
       });
     } catch (error) {
+      if (isProvisionalRootKey(convKey)) {
+        await this.#state.deleteBinding?.(convKey)?.catch?.(() => {});
+      }
       if (this.#signal?.aborted || error?.name === 'AbortError') return;
       this.#logger?.error?.(`[orca-feishu-im] fast-path command /${cmd.name} error:`, error);
       this.#emitDiagnostic('error', `Fast-path command /${cmd.name} failed: ${error?.message || String(error)}`, { convKey });
@@ -2304,6 +2344,9 @@ export class OrcaFeishuBridge {
         prompt,
       });
     } catch (error) {
+      if (isProvisionalRootKey(convKey)) {
+        await this.#state.deleteBinding?.(convKey)?.catch?.(() => {});
+      }
       if (this.#signal?.aborted || error?.name === 'AbortError') return;
       this.#logger?.error?.('[orca-feishu-im] inbound handling error:', error);
       this.#emitDiagnostic('error', `Inbound message failed: ${error?.message || String(error)}`, { convKey });
@@ -2629,16 +2672,21 @@ export class OrcaFeishuBridge {
           targetChatId = home.id;
           resolvedTitle = home.title || 'Home';
           isHomeChat = Boolean(home.home ?? true);
-          const cas = await this.#setBindingIfRevision(convKey, {
-            botName,
-            chatId: home.id,
-            title: resolvedTitle,
-            isHomeChat,
-            pendingNewChat: null,
-            source: bindingSource,
-          }, expectedRevision);
-          if (cas.updated) {
-            expectedRevision = cas.revision;
+          // Defer Home Chat persistence for provisional `:root:` keys until Feishu returns
+          // a canonical `thread_id` (or explicit non-thread fallback), preventing orphaned
+          // `:root:` leaks on `NO_REPLY`, `ask()` errors, or `230011` withdrawn replies.
+          if (!isProvisionalRootKey(convKey)) {
+            const cas = await this.#setBindingIfRevision(convKey, {
+              botName,
+              chatId: home.id,
+              title: resolvedTitle,
+              isHomeChat,
+              pendingNewChat: null,
+              source: bindingSource,
+            }, expectedRevision);
+            if (cas.updated) {
+              expectedRevision = cas.revision;
+            }
           }
         } else {
           createNewChat = true;
@@ -2845,6 +2893,10 @@ export class OrcaFeishuBridge {
       try {
         await withTurnBindingLock(async () => {
           const finalConvKey = threadSession.convKey;
+          if (isProvisionalRootKey(finalConvKey)) {
+            await this.#state.deleteBinding?.(finalConvKey)?.catch?.(() => {});
+            return;
+          }
           if (result?.waitStatus === 'fenced'
             || result?.waitStatus === 'not_found'
             || result?.waitStatus === 'agent_unknown'
@@ -2883,6 +2935,14 @@ export class OrcaFeishuBridge {
       this.#status.messagesReplied = (this.#status.messagesReplied ?? 0) + 1;
       this.#status.lastReplyAt = new Date().toISOString();
     } finally {
+      await threadSession.migrationChain.catch(() => undefined);
+      if (isProvisionalRootKey(threadSession.convKey)) {
+        await withTurnBindingLock(async () => {
+          if (isProvisionalRootKey(threadSession.convKey)) {
+            await this.#state.deleteBinding?.(threadSession.convKey)?.catch?.(() => {});
+          }
+        }).catch(() => {});
+      }
       if (this.#activeTurns.get(convKey) === turnState) {
         this.#activeTurns.delete(convKey);
       }
@@ -3733,6 +3793,15 @@ export class OrcaFeishuBridge {
   async #deliverOutboundAttachments(chatId, { files = [], images = [], replyTo, replyInThread = false, onReplyThreadId = null } = {}) {
     if ((!files || files.length === 0) && (!images || images.length === 0)) return;
     const notices = [];
+    let effectiveReplyInThread = Boolean(replyInThread);
+    const handleReplyThreadId = async (tid, meta = {}) => {
+      if (meta?.fallbackNonThread === true) {
+        effectiveReplyInThread = false;
+      }
+      if (typeof onReplyThreadId === 'function') {
+        await onReplyThreadId(tid, meta);
+      }
+    };
 
     for (const item of images) {
       try {
@@ -3746,7 +3815,7 @@ export class OrcaFeishuBridge {
           deliveryKey: `img_${randomUUID()}`,
           fileName: info.fileName,
           bytes,
-        }, { replyTo, replyInThread, onReplyThreadId, signal: this.#signal });
+        }, { replyTo, replyInThread: effectiveReplyInThread, onReplyThreadId: handleReplyThreadId, signal: this.#signal });
       } catch (error) {
         const reason = conciseMediaFailureReason(error);
         this.#emitDiagnostic('warn', `Failed to send outbound image (${item.label || item.rawPath}): ${reason}`);
@@ -3767,7 +3836,7 @@ export class OrcaFeishuBridge {
           fileName: info.fileName,
           fileType: info.fileType,
           bytes,
-        }, { replyTo, replyInThread, onReplyThreadId, signal: this.#signal });
+        }, { replyTo, replyInThread: effectiveReplyInThread, onReplyThreadId: handleReplyThreadId, signal: this.#signal });
       } catch (error) {
         const reason = conciseMediaFailureReason(error);
         this.#emitDiagnostic('warn', `Failed to send outbound file (${item.label || item.rawPath}): ${reason}`);
@@ -3779,7 +3848,7 @@ export class OrcaFeishuBridge {
       await this.#sendText(
         chatId,
         `⚠️ 部分附件未能自动发送：\n${notices.join('\n')}`,
-        { replyTo, replyInThread, onReplyThreadId },
+        { replyTo, replyInThread: effectiveReplyInThread, onReplyThreadId: handleReplyThreadId },
       ).catch(() => {});
     }
   }
@@ -4553,12 +4622,12 @@ export class OrcaFeishuBridge {
     }
   }
 
-  async #toggleInteractionOption({ interactionId, questionIndex, optionIndex, chatId, replyInThread = false }) {
+  async #toggleInteractionOption({ interactionId, questionIndex, optionIndex, chatId, replyTo, replyInThread = false }) {
     await this.#ensureInteractionsLoaded();
     if (this.#interactionInFlight.has(interactionId)) return;
     const state = this.#pendingInteractions.get(interactionId);
     if (!state || state.completed) {
-      await this.#sendText(chatId, '该确认请求已处理完成或已过期。', { replyInThread }).catch(() => {});
+      await this.#sendText(chatId, '该确认请求已处理完成或已过期。', { replyTo, replyInThread }).catch(() => {});
       return;
     }
     if (questionIndex !== state.currentIndex || state.submitting) return;
@@ -4818,6 +4887,18 @@ export class OrcaFeishuBridge {
       replyInThread,
       replyTo,
     });
+    try {
+      await this.#handleCommandBody({ cmd: { name, args }, convKey, chatId, chatType, senderOpenId, replyTo, threadSession });
+    } finally {
+      await threadSession.migrationChain.catch(() => undefined);
+      if (isProvisionalRootKey(threadSession.convKey)) {
+        await this.#state.deleteBinding?.(threadSession.convKey)?.catch?.(() => {});
+      }
+    }
+  }
+
+  async #handleCommandBody({ cmd, convKey, chatId, chatType, senderOpenId, replyTo, threadSession }) {
+    const { name, args } = cmd;
     const convContext = threadSession.convContext;
     const sendTextOpts = () => ({
       replyTo,
@@ -5211,6 +5292,7 @@ export class OrcaFeishuBridge {
 
       // 2. For Needs-you question actions or stop_turn actions, also allow resolving directly
       let interactionConvKey = null;
+      let matchedInteraction = null;
       if (
         action.startsWith('answer:')
         || action.startsWith('answerCustom:')
@@ -5218,7 +5300,8 @@ export class OrcaFeishuBridge {
         || action.startsWith('answerSubmitMulti:')
       ) {
         const interactionId = action.split(':')[1];
-        interactionConvKey = this.#pendingInteractions.get(interactionId)?.convKey ?? null;
+        matchedInteraction = this.#pendingInteractions.get(interactionId) ?? null;
+        interactionConvKey = matchedInteraction?.convKey ?? null;
       } else if (action.startsWith('stop_turn:')) {
         const targetTurnId = action.slice('stop_turn:'.length);
         for (const [k, turn] of this.#activeTurns.entries()) {
@@ -5241,9 +5324,16 @@ export class OrcaFeishuBridge {
       }
 
       const resolvedChatType = cardCtx?.chatType
+        ?? matchedInteraction?.convContext?.chatType
         ?? (resolvedConvKey.startsWith('p2p:') ? 'p2p' : 'group');
-      const resolvedThreadId = cardCtx?.threadId ?? null;
-      const replyInThread = Boolean(resolvedThreadId && resolvedChatType !== 'p2p');
+      const threadFromConvKey = /:thread:([^:]+)$/u.exec(resolvedConvKey)?.[1] ?? null;
+      const resolvedThreadId = nonEmpty(cardCtx?.threadId)
+        ?? nonEmpty(matchedInteraction?.convContext?.threadId)
+        ?? nonEmpty(threadFromConvKey);
+      const replyInThread = Boolean(
+        (resolvedThreadId || matchedInteraction?.replyInThread)
+        && resolvedChatType !== 'p2p',
+      );
       const cardReplyTo = replyInThread ? (messageId ?? undefined) : undefined;
       const convContext = {
         convKey: resolvedConvKey,
@@ -5280,6 +5370,7 @@ export class OrcaFeishuBridge {
               questionIndex: qIndex,
               optionIndex: optIndex,
               chatId,
+              replyTo: cardReplyTo,
               replyInThread,
             });
             return;
@@ -5561,6 +5652,15 @@ export class OrcaFeishuBridge {
     const formattedMarkdown = formatFeishuCardMarkdown(String(markdownText ?? ''));
     const tableParts = splitMarkdownByTableLimit(formattedMarkdown, STEP_STREAM_CARD_MAX_TABLES);
     const messageIds = [];
+    let effectiveReplyInThread = Boolean(replyInThread);
+    const handleReplyThreadId = async (tid, meta = {}) => {
+      if (meta?.fallbackNonThread === true) {
+        effectiveReplyInThread = false;
+      }
+      if (typeof onReplyThreadId === 'function') {
+        await onReplyThreadId(tid, meta);
+      }
+    };
     for (const part of tableParts) {
       const safePart = degradeExcessMarkdownTables(part, FEISHU_CARD_TABLE_LIMIT);
       const chunks = splitMarkdownByJsonBytes(safePart, FEISHU_CARD_MAX_BYTES, measureCard);
@@ -5568,9 +5668,9 @@ export class OrcaFeishuBridge {
         const card = buildCard(chunk);
         const msgId = await this.#sendCard(chatId, card, {
           replyTo,
-          replyInThread,
+          replyInThread: effectiveReplyInThread,
           convContext,
-          onReplyThreadId,
+          onReplyThreadId: handleReplyThreadId,
           trackCardMessageId,
         });
         if (msgId) messageIds.push(msgId);

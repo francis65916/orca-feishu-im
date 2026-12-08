@@ -63,7 +63,7 @@ orca plugin open local.feishu-im --panel feishu-panel --json
 - **聊天与话题隔离**：
   - **私聊（DM）**：按对端用户隔离（`p2p:<open_id>`），确保在私聊线程中回复仍命中同一会话上下文。
   - **普通群聊（默认自动开 Thread）**：每个机器人均支持独立的 `groupReplyInThread` 策略（可在侧边栏「权限与展示」→「群聊 Thread 话题回复」中切换）：
-    - **`always`（默认推荐）**：普通群聊中每一条顶层 `@机器人`（或全群响应模式下的顶层消息）都会自动以 `reply_in_thread: true` 开启独立 Thread 话题，并在首轮收到飞书返回的 `thread_id` 后自动将会话绑定、卡片上下文、`Needs you`、超时续推（Deferred Delivery）及文件附件回填迁移至 `group:<chat_id>:thread:<thread_id>`；同一群内并行发起的多条顶层消息各自隔离、互不阻塞、互不串线，后续在对应 Thread 内继续追问无缝延续同一会话。
+    - **`always`（默认推荐）**：普通群聊中每一条顶层 `@机器人`（或全群响应模式下的顶层消息）都会自动以 `reply_in_thread: true` 开启独立 Thread 话题，并在首轮收到飞书返回的 `thread_id` 后自动将会话绑定、卡片上下文、`Needs you`、超时续推（Deferred Delivery）及文件附件回填迁移至 `group:<chat_id>:thread:<thread_id>`；各顶层消息在飞书侧严格隔离为独立 Thread 且互不串线（在默认 `useHomeChat: true` 下，指向同一共享 Home Chat 的并发回合仍会按 `#withChatLock` 有序排队以保护上下文连贯性；使用独立会话如 `useHomeChat: false` 或 `/new` 时多条顶层 Thread 可完全并行执行），后续在对应 Thread 内继续追问无缝延续同一会话。
     - **`topic_only`（传统模式）**：普通群聊按群共享单一非 Thread 会话（`group:<chat_id>`），仅话题群（`chat_mode === 'topic'`）使用 Thread 回复。
     - 同时支持「仅 `@机器人`」与「全部群消息」两种触发策略，保留非 Bot `@提及` 与发言人姓名上下文，并支持图片、文件、语音、视频、表情包及合并转发附件的流式有界下载。
   - **话题群 / 群内话题**：按话题线程独立隔离（`group:<chat_id>:thread:<thread_id>`，话题群根消息缺失 `thread_id` 时借助 `im:chat:readonly` 识别 `chat_mode === 'topic'` 并回退到 `root_id`），互不串线。

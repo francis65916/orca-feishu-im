@@ -993,4 +993,403 @@ describe('Item 12: Default Auto-Thread Replies in Regular Group Chats + Panel To
 
     await bridge.dispose();
   });
+
+  test('9. [B1 Regression] Mid-turn follow-up in newly opened thread serializes strictly behind Turn 1 (no duplicate chat when useHomeChat=false, and /stop aborts Turn 1 cleanly when useHomeChat=true)', async () => {
+    // Sub-case 1: useHomeChat: false — Turn 2 arrives in omt_1 while Turn 1 is still running ask()
+    {
+      const orca = createStrictMockOrca();
+      const state = new OrcaStorageSessionStore(orca, 'bot_b1_ded');
+      const client = createFakeFeishuClient({
+        chatModeByChatId: { oc_grp_b1: 'group' },
+        threadIdByReplyTo: { om_b1_t1: 'omt_b1_1' },
+      });
+      const channel = new VerifiedFeishuChannel({ client, streamFlushIntervalMs: 0 });
+
+      let inFlightAsk = 0;
+      let maxConcurrentAsk = 0;
+      let releaseTurn1;
+      let createdChats = 0;
+      const askCalls = [];
+
+      const bridge = new OrcaFeishuBridge({
+        botId: 'bot_b1_ded',
+        client,
+        channel,
+        state,
+        status: { ready: true, feishuLongConnectionState: 'connected' },
+        allowedSenderOpenIds: new Set(['ou_owner_1']),
+        botOpenId: 'ou_bot_1',
+        defaultOrcaBot: '小狐妹',
+        useHomeChat: false,
+        presentationMode: 'streaming_card',
+        watcherIntervalMs: 0,
+        harness: {
+          listBots: async () => [{ id: 'b1', name: '小狐妹', agent: 'antigravity', paused: false }],
+          getHomeChat: async () => null,
+          ask: async (chatId, prompt, opts) => {
+            inFlightAsk += 1;
+            maxConcurrentAsk = Math.max(maxConcurrentAsk, inFlightAsk);
+            try {
+              if (askCalls.length === 0) {
+                await new Promise((resolve) => { releaseTurn1 = resolve; });
+              }
+              const resolvedChat = chatId || `chat_b1_${++createdChats}`;
+              askCalls.push({ inChatId: chatId, resolvedChat, prompt });
+              await opts.onChatResolved?.(resolvedChat);
+              return {
+                chatId: resolvedChat,
+                text: `Reply ${askCalls.length}`,
+                noReply: false,
+                timedOut: false,
+                outcome: 'success',
+                waitStatus: 'done',
+                needsYouItems: [],
+                finalSnapshotEntries: [],
+              };
+            } finally {
+              inFlightAsk -= 1;
+            }
+          },
+        },
+      });
+
+      const p1 = bridge.accept(groupMentionEvent('om_b1_t1', 'Turn 1 create chat', { chatId: 'oc_grp_b1' }));
+      for (let i = 0; i < 30 && !releaseTurn1; i += 1) {
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      assert.ok(releaseTurn1, 'Turn 1 must be in-flight');
+
+      // Send Turn 2 inside Turn 1's newly opened thread while Turn 1 is still running!
+      const p2 = bridge.accept(groupMentionEvent('om_b1_t2', 'Turn 2 follow up', {
+        chatId: 'oc_grp_b1',
+        threadId: 'omt_b1_1',
+      }));
+      await new Promise((r) => setTimeout(r, 25));
+      assert.equal(inFlightAsk, 1, 'Turn 2 must wait in migrated #queues instead of running concurrently with Turn 1');
+
+      releaseTurn1();
+      await Promise.all([p1, p2]);
+
+      assert.equal(maxConcurrentAsk, 1, 'Turn 1 and Turn 2 in the same thread must NEVER execute concurrently');
+      assert.equal(askCalls.length, 2);
+      assert.equal(askCalls[0].inChatId, null);
+      assert.equal(askCalls[0].resolvedChat, 'chat_b1_1');
+      assert.equal(askCalls[1].inChatId, 'chat_b1_1', 'Turn 2 must reuse Turn 1 created chat with zero duplicate chat');
+      assert.equal(createdChats, 1);
+
+      await bridge.dispose();
+    }
+
+    // Sub-case 2: useHomeChat: true — Turn 2 arrives in omt_h1 while Turn 1 is running, then /stop aborts Turn 1 cleanly!
+    {
+      const orca = createStrictMockOrca();
+      const state = new OrcaStorageSessionStore(orca, 'bot_b1_home');
+      const client = createFakeFeishuClient({
+        chatModeByChatId: { oc_grp_b1h: 'group' },
+        threadIdByReplyTo: { om_b1_h1: 'omt_b1_h1' },
+      });
+      const channel = new VerifiedFeishuChannel({ client, streamFlushIntervalMs: 0 });
+
+      let turn1Signal = null;
+      const askPrompts = [];
+
+      const bridge = new OrcaFeishuBridge({
+        botId: 'bot_b1_home',
+        client,
+        channel,
+        state,
+        status: { ready: true, feishuLongConnectionState: 'connected' },
+        allowedSenderOpenIds: new Set(['ou_owner_1']),
+        botOpenId: 'ou_bot_1',
+        defaultOrcaBot: '小狐妹',
+        useHomeChat: true,
+        presentationMode: 'streaming_card',
+        watcherIntervalMs: 0,
+        harness: {
+          listBots: async () => [{ id: 'b1', name: '小狐妹', agent: 'antigravity', paused: false }],
+          getHomeChat: async () => ({ id: 'home-b1', title: 'Home', home: true }),
+          ask: async (chatId, prompt, opts) => {
+            askPrompts.push(prompt);
+            if (askPrompts.length === 1) {
+              turn1Signal = opts.signal;
+              return new Promise((_resolve, reject) => {
+                opts.signal.addEventListener('abort', () => reject(opts.signal.reason), { once: true });
+              });
+            }
+            return {
+              chatId,
+              text: 'Turn 2 completed cleanly',
+              noReply: false,
+              timedOut: false,
+              outcome: 'success',
+              waitStatus: 'done',
+              needsYouItems: [],
+              finalSnapshotEntries: [],
+            };
+          },
+        },
+      });
+
+      const p1 = bridge.accept(groupMentionEvent('om_b1_h1', 'Turn 1 slow Home task', { chatId: 'oc_grp_b1h' }));
+      for (let i = 0; i < 30 && !turn1Signal; i += 1) {
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      assert.ok(turn1Signal && !turn1Signal.aborted);
+
+      // Follow-up Turn 2 arrives inside omt_b1_h1 -> MUST queue behind Turn 1 without clobbering #activeTurns!
+      const p2 = bridge.accept(groupMentionEvent('om_b1_h2', 'Turn 2 queued follow up', {
+        chatId: 'oc_grp_b1h',
+        threadId: 'omt_b1_h1',
+      }));
+      await new Promise((r) => setTimeout(r, 20));
+      assert.equal(askPrompts.length, 1, 'Turn 2 must stay queued behind Turn 1');
+
+      // Send /stop in omt_b1_h1 -> MUST abort Turn 1 (NOT Turn 2!), then Turn 2 runs cleanly!
+      await bridge.accept(groupMentionEvent('om_b1_stop', '/stop', {
+        chatId: 'oc_grp_b1h',
+        threadId: 'omt_b1_h1',
+      }));
+      await Promise.all([p1, p2]);
+
+      assert.equal(turn1Signal.aborted, true, '/stop in thread must abort active Turn 1');
+      assert.equal(askPrompts.length, 2, 'Queued Turn 2 must execute cleanly after Turn 1 is stopped');
+      assert.ok(client.cardUpdates.some((u) => String(u.data?.content).includes('Turn 2 completed cleanly')));
+
+      await bridge.dispose();
+    }
+  });
+
+  test('10. [W1 Regression] Zero orphaned provisional :root: bindings on live_cot NO_REPLY, live_cot ask() error, and 230011 withdrawn on Turn 1', async () => {
+    const scenarios = [
+      {
+        name: 'live_cot + NO_REPLY',
+        mode: 'live_cot',
+        ask: async (chatId) => ({ chatId, text: '', noReply: true, timedOut: false, outcome: 'success', waitStatus: 'done', needsYouItems: [], finalSnapshotEntries: [] }),
+        withdrawn: false,
+      },
+      {
+        name: 'live_cot + ask() error',
+        mode: 'live_cot',
+        ask: async () => { throw new Error('simulated ask failure'); },
+        withdrawn: false,
+      },
+      {
+        name: 'streaming_card + 230011 withdrawn',
+        mode: 'streaming_card',
+        ask: async (chatId) => ({ chatId, text: 'hello', noReply: false, timedOut: false, outcome: 'success', waitStatus: 'done', needsYouItems: [], finalSnapshotEntries: [] }),
+        withdrawn: true,
+      },
+    ];
+
+    for (const [idx, sc] of scenarios.entries()) {
+      const orca = createStrictMockOrca();
+      const state = new OrcaStorageSessionStore(orca, `bot_w1_${idx}`);
+      const client = createFakeFeishuClient({
+        chatModeByChatId: { oc_grp_w1: 'group' },
+      });
+      if (sc.withdrawn) {
+        client.im.v1.message.reply = async () => ({ code: 230011, msg: 'The message was withdrawn' });
+      }
+      const bridge = new OrcaFeishuBridge({
+        botId: `bot_w1_${idx}`,
+        client,
+        channel: new VerifiedFeishuChannel({ client, streamFlushIntervalMs: 0 }),
+        state,
+        status: { ready: true, feishuLongConnectionState: 'connected' },
+        allowedSenderOpenIds: new Set(['ou_owner_1']),
+        botOpenId: 'ou_bot_1',
+        defaultOrcaBot: '小狐妹',
+        useHomeChat: true,
+        presentationMode: sc.mode,
+        watcherIntervalMs: 0,
+        logger: { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} },
+        harness: {
+          listBots: async () => [{ id: 'b1', name: '小狐妹', agent: 'antigravity', paused: false }],
+          getHomeChat: async () => ({ id: 'home-w1', title: 'Home', home: true }),
+          ask: sc.ask,
+        },
+      });
+
+      await bridge.accept(groupMentionEvent(`om_w1_${idx}`, `trigger ${sc.name}`, { chatId: 'oc_grp_w1' }));
+      const allBindings = await state.listBindings();
+      const leakedRoots = allBindings.filter((b) => b.convKey.includes(':root:'));
+      assert.deepEqual(leakedRoots, [], `${sc.name}: must leak ZERO provisional :root: bindings in storage`);
+
+      await bridge.dispose();
+    }
+  });
+
+  test('11. [W2 Regression] Multi-chunk #sendMarkdownCards (>24KB) on 230072 chat sends [true, false, false] without redundantly hitting 230072 on chunk 2', async () => {
+    const orca = createStrictMockOrca();
+    const state = new OrcaStorageSessionStore(orca, 'bot_w2_chunks');
+    const client = createFakeFeishuClient({
+      chatModeByChatId: { oc_grp_w2: 'group' },
+    });
+    const replyFlags = [];
+    let replyCount = 0;
+    client.im.v1.message.reply = async (req) => {
+      const flag = req?.data?.reply_in_thread === true;
+      replyFlags.push(flag);
+      if (flag) {
+        return { code: 230072, msg: 'This message does not support reply_in_thread' };
+      }
+      const id = `om_w2_reply_${++replyCount}`;
+      client.sent.push({ kind: 'reply', id, ...req });
+      return { code: 0, data: { message_id: id } };
+    };
+
+    const bigReply = `${'这是一段超过卡片单卡字节预算的长文本内容。'.repeat(600)}\n\n${'第二段正文内容继续输出。'.repeat(600)}`;
+    const bridge = new OrcaFeishuBridge({
+      botId: 'bot_w2_chunks',
+      client,
+      channel: new VerifiedFeishuChannel({ client, streamFlushIntervalMs: 0 }),
+      state,
+      status: { ready: true, feishuLongConnectionState: 'connected' },
+      allowedSenderOpenIds: new Set(['ou_owner_1']),
+      botOpenId: 'ou_bot_1',
+      defaultOrcaBot: '小狐妹',
+      presentationMode: 'live_cot',
+      watcherIntervalMs: 0,
+      harness: {
+        listBots: async () => [{ id: 'b1', name: '小狐妹', agent: 'antigravity', paused: false }],
+        getHomeChat: async () => ({ id: 'home-w2', title: 'Home', home: true }),
+        ask: async (chatId) => ({
+          chatId,
+          text: bigReply,
+          noReply: false,
+          timedOut: false,
+          outcome: 'success',
+          waitStatus: 'done',
+          needsYouItems: [],
+          finalSnapshotEntries: [],
+        }),
+      },
+    });
+
+    await bridge.accept(groupMentionEvent('om_w2_1', 'generate big report', { chatId: 'oc_grp_w2' }));
+    assert.ok(replyFlags.length >= 3, `Expected multi-chunk send, got flags: ${JSON.stringify(replyFlags)}`);
+    assert.equal(replyFlags[0], true, 'Chunk 1 attempts reply_in_thread: true first');
+    assert.deepEqual(
+      replyFlags.slice(1),
+      new Array(replyFlags.length - 1).fill(false),
+      `After chunk 1 falls back on 230072, chunks 2..N must send with reply_in_thread: false (got ${JSON.stringify(replyFlags)})`,
+    );
+
+    await bridge.dispose();
+  });
+
+  test('12. [W3 & N1 Regression] onCardAction keeps Needs you custom-answer & expired toggle notices inside thread after cardContexts LRU eviction, and #handleReplyThreadId never overwrites canonical :thread: keys', async () => {
+    const orca = createStrictMockOrca();
+    const state = new OrcaStorageSessionStore(orca, 'bot_w3_evict');
+    const client = createFakeFeishuClient({
+      chatModeByChatId: { oc_grp_w3: 'group' },
+      threadIdByReplyTo: (replyTo) => (replyTo === 'om_w3_1' ? 'omt_w3_1' : 'omt_spurious_other'),
+    });
+    const bridge = new OrcaFeishuBridge({
+      botId: 'bot_w3_evict',
+      client,
+      channel: new VerifiedFeishuChannel({ client, streamFlushIntervalMs: 0 }),
+      state,
+      status: { ready: true, feishuLongConnectionState: 'connected' },
+      allowedSenderOpenIds: new Set(['ou_owner_1']),
+      botOpenId: 'ou_bot_1',
+      defaultOrcaBot: '小狐妹',
+      presentationMode: 'streaming_card',
+      watcherIntervalMs: 0,
+      harness: {
+        listBots: async () => [{ id: 'b1', name: '小狐妹', agent: 'antigravity', paused: false }],
+        getHomeChat: async () => ({ id: 'home-w3', title: 'Home', home: true }),
+        ask: async (chatId, _prompt, opts) => {
+          await opts.onNeedsYou?.({
+            itemNumber: 88,
+            eventId: 'ev_ny_88',
+            chatId,
+            botName: '小狐妹',
+            title: '选择环境',
+            questions: [{
+              prompt: '请选择目标环境',
+              options: [{ label: 'Staging' }, { label: 'Prod' }],
+              multi: true,
+            }],
+          });
+          return { chatId, text: '', noReply: false, timedOut: false, outcome: 'success', waitStatus: 'done', needsYouItems: [{ itemNumber: 88, eventId: 'ev_ny_88' }], finalSnapshotEntries: [] };
+        },
+      },
+    });
+    await bridge.init();
+
+    // Turn 1 opens thread omt_w3_1 and presents Needs you card
+    await bridge.accept(groupMentionEvent('om_w3_1', '开始部署', { chatId: 'oc_grp_w3' }));
+    const nyCard = client.sent.find((m) => String(m.data?.content).includes('请选择目标环境'));
+    assert.ok(nyCard);
+    const nyId = String(nyCard.data.content).match(/answerCustom:(ny_88_[a-z0-9]+):0/)?.[1];
+    assert.ok(nyId);
+
+    // Simulate restart + cardContexts LRU eviction (>300 newer cards wipe nyCard.id from cardContexts!)
+    const rawSession = orca.storageMap.get('feishu.sessions.bot_w3_evict.v1');
+    rawSession.cardContexts = {};
+    orca.storageMap.set('feishu.sessions.bot_w3_evict.v1', rawSession);
+
+    const client2 = createFakeFeishuClient({ chatModeByChatId: { oc_grp_w3: 'group' } });
+    const bridge2 = new OrcaFeishuBridge({
+      botId: 'bot_w3_evict',
+      client: client2,
+      channel: new VerifiedFeishuChannel({ client: client2, streamFlushIntervalMs: 0 }),
+      state: new OrcaStorageSessionStore(orca, 'bot_w3_evict'),
+      status: { ready: true, feishuLongConnectionState: 'connected' },
+      allowedSenderOpenIds: new Set(['ou_owner_1']),
+      botOpenId: 'ou_bot_1',
+      defaultOrcaBot: '小狐妹',
+      watcherIntervalMs: 0,
+      harness: {
+        listBots: async () => [{ id: 'b1', name: '小狐妹', agent: 'antigravity', paused: false }],
+        getHomeChat: async () => ({ id: 'home-w3', title: 'Home', home: true }),
+        ask: async (chatId) => ({ chatId, text: 'ok', noReply: false, timedOut: false, outcome: 'success', waitStatus: 'done', needsYouItems: [], finalSnapshotEntries: [] }),
+      },
+    });
+    await bridge2.init();
+
+    // Click answerCustom: AFTER cardContexts eviction -> MUST reply inside thread (NOT message.create to main group!)
+    await bridge2.onCardAction({
+      event_id: 'ev_w3_custom',
+      operator: { open_id: 'ou_owner_1' },
+      context: { open_chat_id: 'oc_grp_w3', open_message_id: nyCard.id },
+      action: { value: { action: `answerCustom:${nyId}:0` } },
+    });
+    assert.equal(client2.sent.length, 1);
+    assert.equal(client2.sent[0].kind, 'reply', 'Evicted Needs you card action must still reply in thread, not create in main group');
+    assert.equal(client2.sent[0].path?.message_id, nyCard.id);
+    assert.equal(client2.sent[0].data?.reply_in_thread, true);
+
+    // Click answerToggle: on an expired/missing interaction inside a known thread -> expired notice stays in thread!
+    const state2 = new OrcaStorageSessionStore(orca, 'bot_w3_evict');
+    await state2.rememberCardContext('om_expired_toggle_card', {
+      convKey: 'group:oc_grp_w3:thread:omt_w3_1',
+      chatId: 'oc_grp_w3',
+      chatType: 'group',
+      threadId: 'omt_w3_1',
+    });
+    const beforeExpiredToggle = client2.sent.length;
+    await bridge2.onCardAction({
+      event_id: 'ev_w3_expired_toggle',
+      operator: { open_id: 'ou_owner_1' },
+      context: { open_chat_id: 'oc_grp_w3', open_message_id: 'om_expired_toggle_card' },
+      action: { value: { action: 'answerToggle:ny_expired_0:0:0' } },
+    });
+    const expiredNotice = client2.sent.slice(beforeExpiredToggle)[0];
+    assert.equal(expiredNotice?.kind, 'reply');
+    assert.equal(expiredNotice?.path?.message_id, 'om_expired_toggle_card');
+    assert.equal(expiredNotice?.data?.reply_in_thread, true);
+
+    // N1: Reply inside already-canonical thread `omt_w3_1` never overwrites binding even if response returns a differing thread_id
+    await bridge2.accept(groupMentionEvent('om_n1_in_thread', 'inside canonical thread', {
+      chatId: 'oc_grp_w3',
+      threadId: 'omt_w3_1',
+    }));
+    assert.ok(await state2.getBinding('group:oc_grp_w3:thread:omt_w3_1'));
+    assert.equal(await state2.getBinding('group:oc_grp_w3:thread:omt_spurious_other'), null);
+
+    await bridge.dispose();
+    await bridge2.dispose();
+  });
 });
