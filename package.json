@@ -1,0 +1,23 @@
+{
+  "name": "orca-feishu-im",
+  "version": "1.0.0",
+  "description": "Feishu / Lark IM connector plugin for Orca Bots, adapted from xmanrui/dsh-im (MIT).",
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "deps:install": "node scripts/install-deps.mjs",
+    "build": "node scripts/build.mjs",
+    "check:build": "node scripts/build.mjs --check",
+    "test": "node --test test/*.test.mjs",
+    "validate": "orca plugin validate . --json",
+    "check": "npm run build && npm run check:build && npm test && orca plugin validate . --json && orca plugin test . --json && orca plugin check . --json"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "devDependencies": {
+    "@larksuiteoapi/node-sdk": "1.73.0",
+    "esbuild": "0.25.9",
+    "qrcode": "1.5.4"
+  }
+}

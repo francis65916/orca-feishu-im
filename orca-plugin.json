@@ -1,0 +1,139 @@
+{
+  "manifestVersion": 2,
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "id": "feishu-im",
+  "name": "Feishu IM for Orca Bots",
+  "version": "1.0.0",
+  "description": "Connect Feishu / Lark bots to Orca Bots over persistent WebSocket with QR onboarding, streaming cards, slash commands, and Needs you interactive sync.",
+  "author": {
+    "name": "orca-feishu-im contributors"
+  },
+  "license": "MIT",
+  "engines": {
+    "orca": ">=1.4.274"
+  },
+  "main": "dist/worker.mjs",
+  "capabilities": [
+    { "kind": "secrets:own" },
+    { "kind": "storage:own" },
+    { "kind": "settings:own" },
+    { "kind": "agent:read" },
+    { "kind": "workspace:read" },
+    { "kind": "notifications:show" }
+  ],
+  "contributes": {
+    "panels": [
+      {
+        "id": "feishu-panel",
+        "title": "Feishu IM",
+        "icon": {
+          "path": "M4 6a3 3 0 0 1 3-3h10a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3h-5l-4.5 3.5a.5.5 0 0 1-.8-.4V17H7a3 3 0 0 1-3-3V6zM9 9.5h6M9 12.5h4",
+          "viewBox": "0 0 24 24",
+          "mode": "stroke"
+        },
+        "entry": "panel/index.html",
+        "ui": "html"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "feishu-status",
+        "text": "Feishu: Idle",
+        "icon": "bot",
+        "tone": "neutral",
+        "tooltip": "Feishu IM Connector for Orca Bots",
+        "command": "feishu-im.status"
+      }
+    ],
+    "commands": [
+      {
+        "id": "feishu-im.status",
+        "title": "Feishu IM: Show Connection Status",
+        "when": "global"
+      },
+      {
+        "id": "feishu-im.reconnectAll",
+        "title": "Feishu IM: Reconnect All Bots",
+        "when": "global"
+      },
+      {
+        "id": "feishu-im.refreshBots",
+        "title": "Feishu IM: Refresh Orca Bots",
+        "when": "global"
+      }
+    ],
+    "events": [
+      {
+        "on": "agent.status.changed"
+      }
+    ],
+    "settings": [
+      {
+        "key": "defaultOrcaBot",
+        "title": "Default Orca Bot",
+        "description": "Default Orca Bot name bound to newly connected Feishu bots (e.g. 小狐妹, 胖巴).",
+        "type": "string",
+        "default": "",
+        "placeholder": "小狐妹"
+      },
+      {
+        "key": "presentationMode",
+        "title": "Message Presentation Mode",
+        "description": "How Feishu renders Orca Bot progress and replies.",
+        "type": "string",
+        "default": "streaming_card",
+        "enum": [
+          "streaming_card",
+          "step_push",
+          "post",
+          "live_cot"
+        ],
+        "enumLabels": [
+          "Streaming Card (CardKit 2.0)",
+          "Step-Push Card (Collapsible Tools)",
+          "Step-Push Posts",
+          "Live CoT (Thinking Process)"
+        ]
+      },
+      {
+        "key": "groupResponseMode",
+        "title": "Group Response Policy",
+        "description": "Whether the Feishu bot responds only when @mentioned in group chats or to all messages.",
+        "type": "string",
+        "default": "mention",
+        "enum": [
+          "mention",
+          "all"
+        ],
+        "enumLabels": [
+          "Only when @mentioned",
+          "All group messages (requires group_msg scope)"
+        ]
+      },
+      {
+        "key": "cardRefreshIntervalMs",
+        "title": "Card Refresh Interval (ms)",
+        "description": "Polling interval for updating Feishu progress cards during an active Orca Bot turn.",
+        "type": "integer",
+        "default": 1500,
+        "minimum": 500,
+        "maximum": 10000
+      },
+      {
+        "key": "needsYouSync",
+        "title": "Sync Bot 'Needs you' Items",
+        "description": "Render Orca Bot 'Needs you' questions as interactive Feishu button cards and post answers back to Orca.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "debugLogs",
+        "title": "Verbose Debug Logs",
+        "description": "Write detailed Feishu and Orca Bot diagnostic events to plugin logs (secrets are always redacted).",
+        "type": "boolean",
+        "default": false
+      }
+    ]
+  }
+}

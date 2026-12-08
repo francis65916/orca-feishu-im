@@ -1,0 +1,12 @@
+node_modules/
+.orca/
+.DS_Store
+*.log
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+*.kdbx
+

@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Feishu IM for Orca Bots</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <header class="topbar">
+      <div class="topbar-title">
+        <span class="brand-dot" id="brand-dot"></span>
+        <div>
+          <h1>Feishu IM</h1>
+          <p class="subtitle" id="summary-subtitle">Orca Bots 长连接桥接</p>
+        </div>
+      </div>
+      <button id="btn-refresh" class="btn btn-ghost btn-sm" type="button" title="刷新状态与 Orca Bot 列表">刷新</button>
+    </header>
+
+    <div id="secrets-banner" class="alert alert-danger hidden">
+      <strong>系统钥匙串不可用</strong>
+      <span>当前环境 <code>secrets.protection = unavailable</code>，插件不会以明文写入 App Secret。请修复系统钥匙串后再添加飞书机器人。</span>
+    </div>
+
+    <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+    <nav class="tabs" role="tablist">
+      <button class="tab active" data-tab="overview" role="tab" type="button">概览</button>
+      <button class="tab" data-tab="qr" role="tab" type="button">扫码接入</button>
+      <button class="tab" data-tab="manual" role="tab" type="button">手动凭据</button>
+      <button class="tab" data-tab="settings" role="tab" type="button">权限与展示</button>
+      <button class="tab" data-tab="diagnostics" role="tab" type="button">会话与诊断</button>
+    </nav>
+
+    <main class="content">
+      <!-- Tab 1: Overview & Multi-Bot List -->
+      <section id="tab-overview" class="tab-panel active">
+        <div class="kpi-grid">
+          <div class="kpi">
+            <span class="kpi-label">已连接</span>
+            <strong class="kpi-value" id="kpi-connected">0</strong>
+          </div>
+          <div class="kpi">
+            <span class="kpi-label">飞书机器人</span>
+            <strong class="kpi-value" id="kpi-total">0</strong>
+          </div>
+          <div class="kpi">
+            <span class="kpi-label">Orca Bots</span>
+            <strong class="kpi-value" id="kpi-orca-bots">0</strong>
+          </div>
+        </div>
+
+        <div id="orca-bots-error" class="alert alert-warning hidden"></div>
+
+        <div id="bot-list" class="stack"></div>
+
+        <div id="empty-bots" class="empty-state hidden">
+          <p class="empty-title">尚未接入飞书机器人</p>
+          <p class="empty-desc">支持飞书扫码一键创建并授权，或填写已有自建应用的 App ID / App Secret。</p>
+          <div class="row-actions">
+            <button id="empty-go-qr" class="btn btn-primary" type="button">扫码一键接入</button>
+            <button id="empty-go-manual" class="btn btn-secondary" type="button">手动填写凭据</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tab 2: QR One-Click Onboarding -->
+      <section id="tab-qr" class="tab-panel">
+        <div class="card">
+          <h2 class="card-title">飞书扫码一键接入</h2>
+          <p class="muted">通过飞书官方开放平台设备授权流自动创建并配置机器人长连接、斜杠命令与卡片回调权限；扫码人将自动加入私聊白名单。</p>
+
+          <div class="form-group">
+            <label for="qr-orca-bot">默认绑定的 Orca Bot</label>
+            <select id="qr-orca-bot" class="input"></select>
+          </div>
+
+          <div class="form-row">
+            <div class="form-group">
+              <label for="qr-domain">平台区域</label>
+              <select id="qr-domain" class="input">
+                <option value="feishu">飞书中国 (feishu.cn)</option>
+                <option value="lark">Lark 国际 (larksuite.com)</option>
+              </select>
+            </div>
+            <div class="form-group checkbox-wrap">
+              <label class="checkbox-label">
+                <input type="checkbox" id="qr-home-chat" checked />
+                <span>默认绑定 Home Chat</span>
+              </label>
+            </div>
+          </div>
+
+          <div class="row-actions">
+            <button id="btn-qr-start" class="btn btn-primary" type="button">生成接入二维码</button>
+            <button id="btn-qr-cancel" class="btn btn-secondary hidden" type="button">取消</button>
+          </div>
+
+          <div id="qr-stage" class="qr-stage hidden">
+            <div class="qr-box">
+              <canvas id="qr-canvas" width="220" height="220"></canvas>
+            </div>
+            <div class="qr-meta">
+              <span id="qr-status-badge" class="badge">准备中</span>
+              <span id="qr-countdown" class="muted"></span>
+            </div>
+            <p id="qr-hint" class="muted small-center">请使用飞书 App 扫描二维码并确认授权</p>
+            <div id="qr-error" class="alert alert-danger hidden"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tab 3: Manual Credentials -->
+      <section id="tab-manual" class="tab-panel">
+        <form id="manual-form" class="card">
+          <h2 class="card-title">手动配置飞书自建应用</h2>
+          <p class="muted">App Secret 仅存入系统钥匙串（<code>orca.secrets</code>），不会写入普通存储或日志。</p>
+
+          <div class="form-group">
+            <label for="manual-app-id">App ID</label>
+            <input id="manual-app-id" class="input mono" type="text" placeholder="cli_a1b2c3d4e5f6..." required />
+          </div>
+
+          <div class="form-group">
+            <label for="manual-app-secret">App Secret</label>
+            <input id="manual-app-secret" class="input mono" type="password" placeholder="输入飞书应用 App Secret" required />
+          </div>
+
+          <div class="form-row">
+            <div class="form-group">
+              <label for="manual-domain">平台区域</label>
+              <select id="manual-domain" class="input">
+                <option value="feishu">飞书中国 (feishu.cn)</option>
+                <option value="lark">Lark 国际 (larksuite.com)</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label for="manual-orca-bot">绑定 Orca Bot</label>
+              <select id="manual-orca-bot" class="input"></select>
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label for="manual-allowlist">允许的发送者 Open ID（逗号分隔，<code>*</code> 表示不限制）</label>
+            <input id="manual-allowlist" class="input mono" type="text" value="*" placeholder="ou_xxx, ou_yyy 或 *" />
+          </div>
+
+          <div class="form-group">
+            <label class="checkbox-label">
+              <input type="checkbox" id="manual-home-chat" checked />
+              <span>默认绑定到该 Orca Bot 的 Home Chat</span>
+            </label>
+          </div>
+
+          <div class="row-actions">
+            <button id="btn-manual-submit" class="btn btn-primary" type="submit">验证并连接</button>
+          </div>
+        </form>
+      </section>
+
+      <!-- Tab 4: Access Control & Presentation -->
+      <section id="tab-settings" class="tab-panel">
+        <div class="card">
+          <h2 class="card-title">访问控制与消息展示</h2>
+          <div id="settings-empty" class="muted">请先在「扫码接入」或「手动凭据」中添加至少一个飞书机器人。</div>
+
+          <div id="settings-editor" class="hidden">
+            <div class="form-group">
+              <label for="cfg-bot-select">选择要配置的飞书机器人</label>
+              <select id="cfg-bot-select" class="input"></select>
+            </div>
+
+            <div class="form-group">
+              <label for="cfg-orca-bot">默认 Orca Bot</label>
+              <select id="cfg-orca-bot" class="input"></select>
+            </div>
+
+            <div class="form-group">
+              <label for="cfg-allowlist">白名单 Open ID（逗号分隔，<code>*</code> 为全部允许）</label>
+              <input id="cfg-allowlist" class="input mono" type="text" placeholder="ou_xxx, ou_yyy" />
+            </div>
+
+            <div class="form-group">
+              <label for="cfg-group-mode">群聊触发策略</label>
+              <select id="cfg-group-mode" class="input">
+                <option value="mention">仅 @机器人 时回复</option>
+                <option value="all">接收并响应群内全部消息（需 group_msg 权限）</option>
+              </select>
+            </div>
+
+            <div class="form-group">
+              <label for="cfg-presentation">消息展示模式</label>
+              <select id="cfg-presentation" class="input">
+                <option value="streaming_card">流式卡片 (CardKit 2.0 实时刷新)</option>
+                <option value="step_push">分步过程卡片（可折叠工具与思考面板）</option>
+                <option value="post">分步消息推送（思考心跳 + 最终卡片）</option>
+                <option value="live_cot">原生过程面板 (Live CoT — 当前展示工具进度；Orca 暴露思考/输出时自动渲染)</option>
+              </select>
+            </div>
+
+            <div class="checkbox-stack">
+              <label class="checkbox-label">
+                <input type="checkbox" id="cfg-home-chat" />
+                <span>新对话默认绑定 Orca Bot 的 Home Chat</span>
+              </label>
+              <label class="checkbox-label">
+                <input type="checkbox" id="cfg-needs-you" />
+                <span>自动同步 Bot「Needs you」事项为飞书交互按钮卡片</span>
+              </label>
+              <label class="checkbox-label">
+                <input type="checkbox" id="cfg-tools-expanded" />
+                <span>分步过程卡片默认展开工具摘要</span>
+              </label>
+              <label class="checkbox-label">
+                <input type="checkbox" id="cfg-thinking-expanded" />
+                <span>分步过程卡片默认展开思考过程</span>
+              </label>
+            </div>
+
+            <div class="row-actions">
+              <button id="btn-cfg-save" class="btn btn-primary" type="button">保存配置</button>
+              <button id="btn-cfg-repair" class="btn btn-secondary" type="button">补全权限与回调 (QR)</button>
+              <button id="btn-cfg-group-perm" class="btn btn-secondary" type="button">升级全群消息权限 (QR)</button>
+            </div>
+
+            <div id="update-qr-stage" class="qr-stage hidden">
+              <div class="qr-box">
+                <canvas id="update-qr-canvas" width="200" height="200"></canvas>
+              </div>
+              <div class="qr-meta">
+                <span id="update-qr-badge" class="badge">等待扫码</span>
+                <span id="update-qr-countdown" class="muted"></span>
+              </div>
+              <div id="update-qr-error" class="alert alert-danger hidden"></div>
+              <button id="btn-update-qr-cancel" class="btn btn-secondary btn-sm" type="button">取消授权</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tab 5: Active Sessions & Diagnostics -->
+      <section id="tab-diagnostics" class="tab-panel">
+        <div class="card">
+          <div class="card-header-row">
+            <h2 class="card-title">活跃会话映射（飞书 ↔ Orca Bot）</h2>
+            <button id="btn-sessions-refresh" class="btn btn-ghost btn-sm" type="button">刷新</button>
+          </div>
+          <div id="session-list" class="stack"></div>
+          <div id="empty-sessions" class="muted">暂无活跃的飞书会话绑定。</div>
+        </div>
+
+        <div class="card">
+          <div class="card-header-row">
+            <h2 class="card-title">诊断事件与日志</h2>
+            <button id="btn-diag-clear" class="btn btn-ghost btn-sm" type="button">清空</button>
+          </div>
+          <div id="diag-list" class="diag-list"></div>
+          <div id="empty-diag" class="muted">暂无诊断记录。</div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
